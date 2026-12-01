@@ -1655,20 +1655,9 @@ show_education_combined() {
   }' "$ipv4_file" "$ipv6_file"
 }
 
-terminal_link() {
-  local text="$1" url="$2"
-  if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
-    printf '\033]8;;%s\007%s\033]8;;\007' "$url" "$text"
-  else
-    printf "%s" "$text"
-  fi
-}
-
 print_header() {
   echo -e "${BOLD}${CYAN}TcpQuality TCP 重传检测--最贴近你上网的综合体验${NC}"
-  printf "%b特价VPS补货TG频道：" "$DIM"
-  terminal_link "ibsgss" "https://t.me/ibsgss"
-  printf " | 感谢 Zstatic CDN 节点%b\n" "$NC"
+  printf "%b感谢 Zstatic CDN 节点%b\n" "$DIM" "$NC"
   echo -e "${DIM}------------------------------------------------------------${NC}"
   local node_parallel="$PARALLEL"
   [ "$SPEEDTEST_ONLY" -ne 1 ] || node_parallel=1

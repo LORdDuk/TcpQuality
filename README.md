@@ -1,6 +1,6 @@
 # TcpQuality
 
-TCP 质量检测脚本，默认检测全国三网运营商节点。[单线程测速排行榜](https://tcpquality.ibsgss.uk/rank)
+TCP 质量检测脚本，默认检测全国三网运营商节点。
 
 ## 快速运行
 
