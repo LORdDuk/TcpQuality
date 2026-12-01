@@ -4,39 +4,12 @@ TCP 质量检测脚本，默认检测全国三网运营商节点。[单线程测
 
 ## 快速运行
 
-国外服务器推荐使用 GitHub Raw：
-
-```
-# bash / zsh
-bash <(curl -fsSL https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh)
-```
-
-```
-# fish
-curl -fsSL https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh | env TERM=xterm bash
-```
-
-国内服务器推荐使用加速入口：
-
 ```bash
-# bash / zsh
-bash <(curl -fsSL https://tcpquality.ibsgss.uk/run)
-```
-```bash
-# fish
-curl -fsSL https://tcpquality.ibsgss.uk/run | env TERM=xterm bash
+bash <(curl -fsSL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh)
 ```
 
-示例报告：
-
-- https://tcpquality.ibsgss.uk/r/hUETeLqqyF
-
-<table>
-  <tr>
-    <td><img src="https://tcpquality.ibsgss.uk/r/hUETeLqqyF.png?section=large4" alt="IPv4大包回程" width="100%"></td>
-    <td><img src="https://tcpquality.ibsgss.uk/r/q1ECAn_b5D.png?section=speedtest" alt="单线程测速" width="100%"></td>
-  </tr>
-</table>
+探测节点与单线程测速继续使用上游配置。在线报告由本分支提交至 `tcpquality.org`。
+持有报告链接的人可以查看其中的测速结果。可用 `TCPQUALITY_REPORT_API` 覆盖上传地址。
 
 ## 支持参数
 

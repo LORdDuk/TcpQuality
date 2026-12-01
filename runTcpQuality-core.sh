@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# ningyvu 于 2026-12-01 修改，以接入 tcpquality.org 报告服务。
 #
 # TcpQuality
 #
@@ -87,6 +88,8 @@ bootstrap_nixos_environment() {
           "LANG=${LANG:-C.UTF-8}" \
           "GET_NODES_URL=${GET_NODES_URL:-}" \
           "TCPQUALITY_REPORT_API=${TCPQUALITY_REPORT_API:-}" \
+          "TCPQUALITY_ROUTE_ASN_API=${TCPQUALITY_ROUTE_ASN_API:-}" \
+          "TCPQUALITY_RANK_SESSION_API=${TCPQUALITY_RANK_SESSION_API:-}" \
           "TCPQUALITY_INTERNATIONAL_IPERF_BUDGET_SECONDS=${TCPQUALITY_INTERNATIONAL_IPERF_BUDGET_SECONDS:-}" \
           TCPQUALITY_NIX_BOOTSTRAPPED=1 \
           "TCPQUALITY_NIX_TEMP_SCRIPT=$1" \
@@ -329,9 +332,9 @@ PROGRESS_LAST_STATE=""
 PROGRESS_LAST_TS=0
 PROGRESS_MIN_INTERVAL=1
 PROGRESS_LAST_SCAN_SECOND=-1
-REPORT_API=${TCPQUALITY_REPORT_API:-https://tcpquality.ibsgss.uk/generate}
-ROUTE_ASN_API=${TCPQUALITY_ROUTE_ASN_API:-${REPORT_API%/generate}/route/asn?format=tsv}
-RANK_SESSION_API=${TCPQUALITY_RANK_SESSION_API:-${REPORT_API%/generate}/rank/session}
+REPORT_API=${TCPQUALITY_REPORT_API:-https://tcpquality.org/generate}
+ROUTE_ASN_API=${TCPQUALITY_ROUTE_ASN_API:-https://tcpquality.ibsgss.uk/route/asn?format=tsv}
+RANK_SESSION_API=${TCPQUALITY_RANK_SESSION_API:-}
 RANK_SESSION_ID=""
 RANK_SESSION_TOKEN=""
 RANK_SESSION_STARTED_AT=""
@@ -697,7 +700,7 @@ show_help() {
 TcpQuality 节点 TCP 丢包探测脚本
 
 用法:
-  bash <(curl -sL https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh) [选项]
+  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) [选项]
 
 NixOS:
   脚本会自动通过 nix shell 提供运行依赖，不会写入 environment.systemPackages。
@@ -736,10 +739,10 @@ NixOS:
   --debug 还会保存国际互联目标的候选 IP、HTTP 状态、边缘和缓存信息。
 
 示例:
-  bash <(curl -sL https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh) -c 100
-  bash <(curl -sL https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh) -bj -v4 --cernet
-  bash <(curl -sL https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh) --route --debug
-  bash <(curl -sL https://raw.githubusercontent.com/ibsgss/TcpQuality/main/runTcpQuality.sh) --speedtest
+  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) -c 100
+  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) -bj -v4 --cernet
+  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) --route --debug
+  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) --speedtest
 
 依赖:
   - nping: 随 nmap 安装
@@ -6611,7 +6614,10 @@ collect_speedtest_results() {
       echo -e "${DIM}[debug] 重传去重: eBPF 不可用，使用 TCP_INFO/nstat 原始重传事件${NC}" >&2
     fi
   fi
-  if ! speedtest_ipv4_selected; then
+  if [ -z "$RANK_SESSION_API" ]; then
+    SPEEDTEST_RANK_ELIGIBLE=0
+    SPEEDTEST_RANK_DISABLED_REASON="rank_session_disabled"
+  elif ! speedtest_ipv4_selected; then
     SPEEDTEST_RANK_ELIGIBLE=0
     SPEEDTEST_RANK_DISABLED_REASON="ipv6_only_speedtest"
   elif request_rank_session; then

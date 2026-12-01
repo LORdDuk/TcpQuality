@@ -1,4 +1,5 @@
 #!/bin/bash
+# ningyvu 于 2026-12-01 修改，以接入 tcpquality.org 报告服务。
 # Run runTcpQuality.sh inside a temporary Debian or Alpine rootfs.
 # The guest shares the host network namespace so route and raw-socket results
 # remain representative of the VPS. This wrapper never uses proot.
@@ -1206,7 +1207,7 @@ if [ "${INTERACTIVE_INCLUDE_DEFAULT_ROUTE:-0}" -eq 1 ]; then
   guest_env+=(TCPQUALITY_INCLUDE_DEFAULT_ROUTE=1)
 fi
 for env_name in \
-  GET_NODES_URL TCPQUALITY_REPORT_API TCPQUALITY_RANK_SESSION_API \
+  GET_NODES_URL TCPQUALITY_REPORT_API TCPQUALITY_ROUTE_ASN_API TCPQUALITY_RANK_SESSION_API \
   TCPQUALITY_RAW_BASE TCPQUALITY_ASSET_BASE \
   TCPQUALITY_TCP_INFO TCPQUALITY_TCP_INFO_PRELOAD TCPQUALITY_RETRANS_TRACE \
   TCPQUALITY_RETRANS_TRACE_SCRIPT TCPQUALITY_RETRANS_TRACE_FALLBACK_SCRIPT \
