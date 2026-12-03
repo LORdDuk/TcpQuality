@@ -1657,7 +1657,7 @@ show_education_combined() {
 
 print_header() {
   echo -e "${BOLD}${CYAN}TcpQuality TCP 重传检测--最贴近你上网的综合体验${NC}"
-  printf "%b感谢 Zstatic CDN 节点%b\n" "$DIM" "$NC"
+  printf "%b感谢 ibsgss 和 Zstatic CDN 的节点%b\n" "$DIM" "$NC"
   echo -e "${DIM}------------------------------------------------------------${NC}"
   local node_parallel="$PARALLEL"
   [ "$SPEEDTEST_ONLY" -ne 1 ] || node_parallel=1
