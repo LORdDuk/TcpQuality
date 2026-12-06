@@ -299,6 +299,7 @@ SELECTED_PROVINCES=""
 DEBUG_MODE=0
 SPEEDTEST_ENABLED=0
 SPEEDTEST_ONLY=0
+SPEEDTEST_DOMESTIC_ONLY=0
 INTERNATIONAL_ENABLED=0
 INTERNATIONAL_ONLY=0
 INTL_REQUESTED=0
@@ -4519,6 +4520,9 @@ speedtest_ipv6_selected() {
 
 speedtest_group_specs() {
   speedtest_ipv4_selected || return 0
+  if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] && ! speedtest_ipv4_available; then
+    return 0
+  fi
   local selected_supported=0
   if [ -n "$SELECTED_PROVINCES" ]; then
     [[ "$SELECTED_PROVINCES" == *"|北京|"* ]] && {
@@ -4556,7 +4560,7 @@ speedtest_applecdn_tests_enabled() {
 }
 
 speedtest_applecdn6_tests_enabled() {
-  speedtest_applecdn_tests_enabled || return 1
+  [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] || speedtest_applecdn_tests_enabled || return 1
   speedtest_ipv6_selected || return 1
   speedtest_ipv6_available
 }
@@ -6468,6 +6472,7 @@ speedtest_show_progress() {
     printf '%s/%s\n' "$done" "$total" > "$SPEEDTEST_PROGRESS_FILE"
     return
   fi
+  [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 0 ] || return 0
   echo -ne "\r  ${CYAN}测速进度${NC} "
   bar "$done" "$total"
   echo -ne "   "
@@ -6537,7 +6542,7 @@ speedtest_add_ipv6_unavailable_row() {
 
 collect_speedtest_results() {
   local group group_region rate label carrier workdir result_file index candidate server_id city candidate_region
-  local upload upload_retrans upload_connect upload_tls download download_retrans download_connect download_tls done total offset apple_steps apple_ipv6_steps
+  local upload upload_retrans upload_connect upload_tls download download_retrans download_connect download_tls done total offset ipv4_groups apple_steps apple_ipv6_steps
   local carriers=(电信 联通 移动)
   local carrier_values=()
   offset=${SPEEDTEST_PROGRESS_OFFSET:-0}
@@ -6545,19 +6550,27 @@ collect_speedtest_results() {
   total=${SPEEDTEST_PROGRESS_TOTAL:-0}
   apple_steps=0
   apple_ipv6_steps=0
-  if speedtest_applecdn_tests_enabled; then
+  if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 0 ] && speedtest_applecdn_tests_enabled; then
     speedtest_ipv4_selected && apple_steps=1
     if speedtest_applecdn6_tests_enabled; then
       apple_steps=$((apple_steps + 1))
-      load_remote_applecdn6_nodes || true
-      apple_ipv6_steps=${#SPEEDTEST_APPLECDN6_NODES[@]}
     fi
   fi
-  if [ "$(($(speedtest_group_count) * ${#carriers[@]} + apple_steps + apple_ipv6_steps))" -eq 0 ]; then
+  if speedtest_applecdn6_tests_enabled; then
+    load_remote_applecdn6_nodes || true
+    apple_ipv6_steps=${#SPEEDTEST_APPLECDN6_NODES[@]}
+  fi
+  ipv4_groups=$(speedtest_group_count)
+  if [ "$((ipv4_groups * ${#carriers[@]} + apple_steps + apple_ipv6_steps))" -eq 0 ]; then
+    if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] && speedtest_ipv6_selected; then
+      SPEEDTEST_ROWS=()
+      speedtest_add_ipv6_unavailable_row
+      return 0
+    fi
     echo -e "${YELLOW}[!] 所选 IP 版本没有可用测速项目，请检查 IPv6 连通性和省份筛选${NC}" >&2
     return 1
   fi
-  [ "$total" -gt 0 ] 2>/dev/null || total=$((offset + $(speedtest_group_count) * ${#carriers[@]} + apple_steps + apple_ipv6_steps))
+  [ "$total" -gt 0 ] 2>/dev/null || total=$((offset + ipv4_groups * ${#carriers[@]} + apple_steps + apple_ipv6_steps))
 
   if [ "${SPEEDTEST_APPEND_STATE:-0}" -eq 1 ]; then
     speedtest_load_background_state || true
@@ -6615,7 +6628,7 @@ collect_speedtest_results() {
     [ -n "$SPEEDTEST_RANK_DISABLED_REASON" ] || SPEEDTEST_RANK_DISABLED_REASON="rank_session_request_failed"
     [ "$DEBUG_MODE" -eq 1 ] && echo -e "${DIM}[debug] rank session 获取失败：$SPEEDTEST_RANK_DISABLED_REASON，本次报告不会进入排名${NC}" >&2
   fi
-  if speedtest_ipv4_selected; then
+  if speedtest_ipv4_selected && { [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 0 ] || [ "$ipv4_groups" -gt 0 ]; }; then
     SPEEDTEST_IFACE=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
   else
     SPEEDTEST_IFACE=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i == "dev") {print $(i+1); exit}}')
@@ -6629,8 +6642,10 @@ collect_speedtest_results() {
     trap 'speedtest_cleanup; exit 130' INT TERM
   fi
 
-  echo -e "${BOLD}${CYAN}单线程测速${NC}"
-  echo
+  if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 0 ]; then
+    echo -e "${BOLD}${CYAN}单线程测速${NC}"
+    echo
+  fi
   speedtest_show_progress 0 "$total"
 
   while IFS='|' read -r label group_region rate; do
@@ -6671,14 +6686,14 @@ collect_speedtest_results() {
   done < <(speedtest_group_specs)
 
   speedtest_cleanup
-  if speedtest_applecdn_tests_enabled; then
-    if [ "$apple_ipv6_steps" -gt 0 ]; then
-      speedtest_collect_applecdn6
-      done=$((done + apple_ipv6_steps))
-      speedtest_show_progress "$done" "$total"
-    elif speedtest_applecdn6_tests_enabled; then
-      speedtest_add_ipv6_unavailable_row
-    fi
+  if [ "$apple_ipv6_steps" -gt 0 ]; then
+    speedtest_collect_applecdn6
+    done=$((done + apple_ipv6_steps))
+    speedtest_show_progress "$done" "$total"
+  elif { [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] && speedtest_ipv6_selected; } || speedtest_applecdn6_tests_enabled; then
+    speedtest_add_ipv6_unavailable_row
+  fi
+  if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 0 ] && speedtest_applecdn_tests_enabled; then
     speedtest_collect_applecdn
     done=$((done + apple_steps))
     speedtest_show_progress "$done" "$total"
@@ -6827,7 +6842,11 @@ show_speedtest_results() {
   local speed_color retrans_color tls_color
   local carriers=(电信 联通 移动)
   local results=()
-  echo -e "${BOLD}${CYAN}单线程测速${NC}"
+  if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ]; then
+    echo -e "${BOLD}${CYAN}国内单线程测速 · TcpQuality${NC}"
+  else
+    echo -e "${BOLD}${CYAN}单线程测速${NC}"
+  fi
   echo
   for row in "${SPEEDTEST_ROWS[@]}"; do
     IFS=';' read -r label result1 result2 result3 <<<"$row"
@@ -7067,12 +7086,16 @@ run_speedtest_mode() {
   detect_ip_stack
   if ! speedtest_ipv6_selected; then
     echo -e "${DIM}[i] 已按参数跳过 IPv6 测速${NC}"
-  elif ipv6_available; then
+  elif ipv6_available || { [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] && speedtest_ipv6_available; }; then
     echo -e "${GREEN}[√] 单线程测速检测到可用 IPv6${NC}"
   else
     echo -e "${YELLOW}[!] 单线程测速未检测到可用 IPv6，跳过 IPv6 测速${NC}"
   fi
   collect_speedtest_results
+  if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ]; then
+    show_speedtest_results
+    return
+  fi
   report_time=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST（北京时间）')
   csv="/tmp/zstatic_nping_$(date +%Y%m%d_%H%M%S).csv"
   printf '\xEF\xBB\xBF' > "$csv"
@@ -7092,8 +7115,13 @@ run_speedtest_mode() {
 
 # ===================== 主流程 =====================
 main() {
-  clear
-  print_header
+  if [ "$SPEEDTEST_ONLY" -eq 1 ] && [ "${TCPQUALITY_DOMESTIC_SPEEDTEST:-0}" = "1" ]; then
+    SPEEDTEST_DOMESTIC_ONLY=1
+    RANK_SESSION_API=""
+  else
+    clear
+    print_header
+  fi
 
   init_privilege
 
