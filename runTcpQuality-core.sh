@@ -7080,10 +7080,22 @@ append_speedtest_csv() {
   speedtest_append_tcp_config_csv "$csv"
 }
 
+write_speedtest_csv() {
+  local csv="$1"
+  printf '\xEF\xBB\xBF' > "$csv"
+  echo "网络,IP版本,省份,运营商,域名,IP,状态,发送,收到,丢包率(%),平均延迟ms,线路,回程连接耗时ms,回程TLS握手耗时ms,去程连接耗时ms,去程TLS握手耗时ms,iPerf3重传次数,iPerf3方向" >> "$csv"
+  append_speedtest_csv "$csv"
+}
+
 run_speedtest_mode() {
   local report_time csv
   check_curl
   detect_ip_stack
+  if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] && [ -n "${TCPQUALITY_DOMESTIC_SPEEDTEST_CSV:-}" ]; then
+    collect_speedtest_results
+    write_speedtest_csv "$TCPQUALITY_DOMESTIC_SPEEDTEST_CSV"
+    return
+  fi
   if ! speedtest_ipv6_selected; then
     echo -e "${DIM}[i] 已按参数跳过 IPv6 测速${NC}"
   elif ipv6_available || { [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] && speedtest_ipv6_available; }; then
@@ -7098,9 +7110,7 @@ run_speedtest_mode() {
   fi
   report_time=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST（北京时间）')
   csv="/tmp/zstatic_nping_$(date +%Y%m%d_%H%M%S).csv"
-  printf '\xEF\xBB\xBF' > "$csv"
-  echo "网络,IP版本,省份,运营商,域名,IP,状态,发送,收到,丢包率(%),平均延迟ms,线路,回程连接耗时ms,回程TLS握手耗时ms,去程连接耗时ms,去程TLS握手耗时ms,iPerf3重传次数,iPerf3方向" >> "$csv"
-  append_speedtest_csv "$csv"
+  write_speedtest_csv "$csv"
   clear
   print_header
   echo -e "  ${DIM}报告时间：${report_time}${NC}"
