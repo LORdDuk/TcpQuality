@@ -6256,6 +6256,7 @@ speedtest_collect_applecdn() {
 }
 
 speedtest_collect_applecdn6() {
+  local progress_done="${1:-0}" progress_total="${2:-0}"
   local node label candidates candidate workdir result_file
   local download download_retrans download_connect download_tls upload upload_retrans upload_connect upload_tls
   local node_value partial_node_value candidate_value selected_ip
@@ -6267,6 +6268,7 @@ speedtest_collect_applecdn6() {
   for node in "${SPEEDTEST_APPLECDN6_NODES[@]}"; do
     label="${node%%|*}"
     candidates="${node#*|}"
+    speedtest_write_domestic_progress "$progress_done" "$progress_total" "$label" ""
     node_value=""
     partial_node_value=""
     selected_ip=""
@@ -6306,6 +6308,8 @@ speedtest_collect_applecdn6() {
       node_value="failed|failed|failed|$selected_ip|$label|-|-|-|-"
     fi
     values+=("$node_value")
+    progress_done=$((progress_done + 1))
+    speedtest_write_domestic_progress "$progress_done" "$progress_total" "$label" ""
   done
 
   [ "${#values[@]}" -gt 0 ] || return 0
@@ -6464,6 +6468,13 @@ speedtest_latency_color() {
   else
     printf '%s' "$GREEN"
   fi
+}
+
+speedtest_write_domestic_progress() {
+  local done="$1" total="$2" city="$3" carrier="${4:-}"
+  [ -n "${TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS:-}" ] || return 0
+  printf '%s|%s|%s|%s\n' "$done" "$total" "$city" "$carrier" > "${TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS}.tmp" &&
+    mv -f "${TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS}.tmp" "$TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS"
 }
 
 speedtest_show_progress() {
@@ -6647,6 +6658,7 @@ collect_speedtest_results() {
     echo
   fi
   speedtest_show_progress 0 "$total"
+  speedtest_write_domestic_progress 0 "$total" "" ""
 
   while IFS='|' read -r label group_region rate; do
     [ -n "$label" ] || continue
@@ -6664,6 +6676,7 @@ collect_speedtest_results() {
       [ -n "$city" ] || city=$(speedtest_region_title "$group_region")
       SPEEDTEST_TOS_REGION="$candidate_region"
       speedtest_set_selected "$carrier" "$server_id" "$city"
+      speedtest_write_domestic_progress "$done" "$total" "$city" "$carrier"
 
       IFS='|' read -r download download_retrans download_connect download_tls <<<"$(speedtest_run_probe download "$result_file.download" "$server_id")"
       IFS='|' read -r upload upload_retrans upload_connect upload_tls <<<"$(speedtest_run_probe upload "$result_file.upload" "$server_id")"
@@ -6680,6 +6693,7 @@ collect_speedtest_results() {
       [ "${DEBUG_MODE:-0}" -eq 1 ] || rm -rf "$workdir"
       done=$((done + 1))
       speedtest_show_progress "$done" "$total"
+      speedtest_write_domestic_progress "$done" "$total" "$city" "$carrier"
     done
 
     SPEEDTEST_ROWS+=("$label;${carrier_values[0]};${carrier_values[1]};${carrier_values[2]}")
@@ -6687,7 +6701,7 @@ collect_speedtest_results() {
 
   speedtest_cleanup
   if [ "$apple_ipv6_steps" -gt 0 ]; then
-    speedtest_collect_applecdn6
+    speedtest_collect_applecdn6 "$done" "$total"
     done=$((done + apple_ipv6_steps))
     speedtest_show_progress "$done" "$total"
   elif { [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] && speedtest_ipv6_selected; } || speedtest_applecdn6_tests_enabled; then
