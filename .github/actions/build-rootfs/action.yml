@@ -32,7 +32,7 @@ runs:
             && apt-get install -y -qq --no-install-recommends gcc libc6-dev binutils \
             && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
         COPY tcpquality-tcpinfo.c /tmp/tcpquality-tcpinfo.c
-        RUN gcc -O2 -fPIC -shared -Wl,-z,now \
+        RUN gcc -O2 -Wall -Wextra -fPIC -shared -Wl,-z,now \
               -o /tmp/libtcpquality-tcpinfo.so /tmp/tcpquality-tcpinfo.c -ldl -pthread \
             && strip --strip-unneeded /tmp/libtcpquality-tcpinfo.so
 

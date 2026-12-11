@@ -30,31 +30,56 @@ struct tcpquality_tracked_socket {
 
 static tcpquality_connect_fn tcpquality_real_connect;
 static tcpquality_close_fn tcpquality_real_close;
+static pthread_once_t tcpquality_resolve_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t tcpquality_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct tcpquality_tracked_socket tcpquality_sockets[TCPQUALITY_MAX_TRACKED];
 static char tcpquality_target[INET6_ADDRSTRLEN];
 static int tcpquality_target_family;
+static uint16_t tcpquality_target_port = 443;
 static const char *tcpquality_output;
+static int tcpquality_has_snapshot = 0;
+static unsigned int tcpquality_best_segs = 0;
+
+static void tcpquality_resolve_symbols_impl(void) {
+  tcpquality_real_connect = (tcpquality_connect_fn)dlsym(RTLD_NEXT, "connect");
+  tcpquality_real_close = (tcpquality_close_fn)dlsym(RTLD_NEXT, "close");
+}
 
 static void tcpquality_resolve_symbols(void) {
-  if (tcpquality_real_connect == NULL) {
-    tcpquality_real_connect = (tcpquality_connect_fn)dlsym(RTLD_NEXT, "connect");
+  pthread_once(&tcpquality_resolve_once, tcpquality_resolve_symbols_impl);
+}
+
+static uint16_t tcpquality_parse_port(const char *port_env) {
+  char *endptr = NULL;
+  unsigned long parsed;
+
+  if (port_env == NULL || *port_env == '\0' || *port_env < '0' || *port_env > '9') {
+    return 443;
   }
-  if (tcpquality_real_close == NULL) {
-    tcpquality_real_close = (tcpquality_close_fn)dlsym(RTLD_NEXT, "close");
+  errno = 0;
+  parsed = strtoul(port_env, &endptr, 10);
+  if (errno != 0 || endptr == port_env || *endptr != '\0' || parsed < 1 || parsed > 65535) {
+    return 443;
   }
+  return (uint16_t)parsed;
 }
 
 static void tcpquality_init_config(void) {
   const char *target = getenv("TCPQUALITY_TCP_INFO_TARGET");
   const char *output = getenv("TCPQUALITY_TCP_INFO_FILE");
+  const char *port_env = getenv("TCPQUALITY_TCP_INFO_PORT");
   struct in_addr target4;
   struct in6_addr target6;
 
   tcpquality_resolve_symbols();
   tcpquality_output = output;
   tcpquality_target_family = 0;
+  tcpquality_target_port = tcpquality_parse_port(port_env);
   tcpquality_target[0] = '\0';
+  pthread_mutex_lock(&tcpquality_lock);
+  tcpquality_has_snapshot = 0;
+  tcpquality_best_segs = 0;
+  pthread_mutex_unlock(&tcpquality_lock);
   if (target == NULL || output == NULL || *target == '\0' || *output == '\0') {
     return;
   }
@@ -97,7 +122,8 @@ static int tcpquality_is_target(const struct sockaddr *address, socklen_t addres
   } else {
     return 0;
   }
-  if (port != 443 || inet_ntop(family, address_bytes, address_text, sizeof(address_text)) == NULL) {
+  if (port != tcpquality_target_port ||
+      inet_ntop(family, address_bytes, address_text, sizeof(address_text)) == NULL) {
     return 0;
   }
   return strcmp(address_text, tcpquality_target) == 0;
@@ -146,11 +172,16 @@ static void tcpquality_write_snapshot(int fd) {
   char line[256];
   int line_length;
   int output_fd;
+  unsigned int segs;
 
+  memset(&info, 0, sizeof(info));
   if (tcpquality_output == NULL || *tcpquality_output == '\0' ||
       getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &info_length) != 0) {
     return;
   }
+  segs = info.tcpi_data_segs_out > 0
+    ? (unsigned int)info.tcpi_data_segs_out
+    : (unsigned int)info.tcpi_segs_out;
   line_length = snprintf(line, sizeof(line), "%u|%u|%u|%llu\n",
                          (unsigned int)info.tcpi_total_retrans,
                          (unsigned int)info.tcpi_data_segs_out,
@@ -159,13 +190,21 @@ static void tcpquality_write_snapshot(int fd) {
   if (line_length <= 0 || (size_t)line_length >= sizeof(line)) {
     return;
   }
-  output_fd = (int)syscall(SYS_openat, AT_FDCWD, tcpquality_output,
-                            O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-  if (output_fd < 0) {
+
+  pthread_mutex_lock(&tcpquality_lock);
+  if (tcpquality_has_snapshot && segs < tcpquality_best_segs) {
+    pthread_mutex_unlock(&tcpquality_lock);
     return;
   }
-  (void)syscall(SYS_write, output_fd, line, (size_t)line_length);
-  (void)syscall(SYS_close, output_fd);
+  tcpquality_has_snapshot = 1;
+  tcpquality_best_segs = segs;
+  output_fd = (int)syscall(SYS_openat, AT_FDCWD, tcpquality_output,
+                            O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (output_fd >= 0) {
+    (void)syscall(SYS_write, output_fd, line, (size_t)line_length);
+    (void)syscall(SYS_close, output_fd);
+  }
+  pthread_mutex_unlock(&tcpquality_lock);
 }
 
 int connect(int fd, const struct sockaddr *address, socklen_t address_len) {

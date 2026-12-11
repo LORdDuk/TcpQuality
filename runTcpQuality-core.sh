@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # ningyvu 于 2026-12-01 修改，以接入 tcpquality.org 报告服务。
+# LORdDuk 于 2026-12-11 基于 ningyvu/TcpQuality 优化。
 #
 # TcpQuality
 #
@@ -37,9 +38,24 @@ bootstrap_nixos_environment() {
     exit 1
   fi
 
-  # 兼容 `bash <(curl ...)`：/dev/fd 路径跨 exec 后可能失效，因此先复制脚本。
+  # 兼容 `bash <(curl ...)`：/dev/fd 路径跨 exec 后可能失效，且不能对已消耗的管道直接 cat。
+  local is_regular_script=0 raw_base="${TCPQUALITY_RAW_BASE:-https://raw.githubusercontent.com/LORdDuk/TcpQuality/main}"
   temp_script=$(mktemp /tmp/tcpquality-nixos.XXXXXX.sh)
-  cat "$0" > "$temp_script"
+  case "$0" in
+    /dev/fd/*|/proc/self/fd/*|/proc/*/fd/*) is_regular_script=0 ;;
+    *) [ -f "$0" ] && [ -r "$0" ] && is_regular_script=1 ;;
+  esac
+  if [ "$is_regular_script" -eq 1 ]; then
+    cat "$0" > "$temp_script"
+  else
+    if ! command -v curl >/dev/null 2>&1; then
+      rm -f -- "$temp_script"
+      echo '[X] 无法复制管道脚本且缺少 curl，请先下载脚本后运行。' >&2
+      exit 1
+    fi
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 \
+      "${raw_base%/}/runTcpQuality-core.sh" -o "$temp_script"
+  fi
   chmod 0755 "$temp_script"
   trap 'rm -f -- "$temp_script"' EXIT
 
@@ -90,6 +106,10 @@ bootstrap_nixos_environment() {
           "TCPQUALITY_REPORT_API=${TCPQUALITY_REPORT_API:-}" \
           "TCPQUALITY_ROUTE_ASN_API=${TCPQUALITY_ROUTE_ASN_API:-}" \
           "TCPQUALITY_RANK_SESSION_API=${TCPQUALITY_RANK_SESSION_API:-}" \
+          "TCPQUALITY_RAW_BASE=${TCPQUALITY_RAW_BASE:-}" \
+          "TCPQUALITY_DOMESTIC_SPEEDTEST=${TCPQUALITY_DOMESTIC_SPEEDTEST:-}" \
+          "TCPQUALITY_DOMESTIC_SPEEDTEST_CSV=${TCPQUALITY_DOMESTIC_SPEEDTEST_CSV:-}" \
+          "TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS=${TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS:-}" \
           "TCPQUALITY_INTERNATIONAL_IPERF_BUDGET_SECONDS=${TCPQUALITY_INTERNATIONAL_IPERF_BUDGET_SECONDS:-}" \
           TCPQUALITY_NIX_BOOTSTRAPPED=1 \
           "TCPQUALITY_NIX_TEMP_SCRIPT=$1" \
@@ -345,6 +365,9 @@ RESULTS_INCOMPLETE=0
 RESULT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tcpquality-results.XXXXXX")
 cleanup_result_dir() {
   local exit_status=$?
+  if declare -F speedtest_cleanup >/dev/null 2>&1; then
+    speedtest_cleanup 2>/dev/null || true
+  fi
   printf '%b' "${NC:-\033[0m}"
   if [ "${DEBUG_MODE:-0}" -eq 1 ]; then
     local archive="${RESULT_DIR}.tar.gz"
@@ -364,6 +387,8 @@ cleanup_result_dir() {
   esac
 }
 trap cleanup_result_dir EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ===================== 国际互联目标 =====================
 # 网站格式：名称|域名|可选 HTTP 路径。
@@ -701,7 +726,7 @@ show_help() {
 TcpQuality 节点 TCP 丢包探测脚本
 
 用法:
-  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) [选项]
+  bash <(curl -sL https://raw.githubusercontent.com/LORdDuk/TcpQuality/main/runTcpQuality.sh) [选项]
 
 NixOS:
   脚本会自动通过 nix shell 提供运行依赖，不会写入 environment.systemPackages。
@@ -726,7 +751,8 @@ NixOS:
   --speedtest       追加单线程测速（默认北京/上海/广东三地三网）
   --only-speedtest  仅运行单线程测速（默认北京/上海/广东三地三网）
   --intl            单独使用时仅运行国际互联；与 -v4/-v6/--all 等组合时追加国际互联
-  --no-rank-upload  不上传报告，也不参与速度排名
+  --no-rank-upload, --no-upload
+                    不上传在线报告，也不参与速度排名
   --province CODE   仅检测指定省份，可重复；也支持简写参数如 -bj、-sh、-gd
                      注意: 山西使用 -sx，陕西使用 -sn
   --debug           保留临时文件并输出调试信息，便于排查线路识别问题
@@ -740,10 +766,10 @@ NixOS:
   --debug 还会保存国际互联目标的候选 IP、HTTP 状态、边缘和缓存信息。
 
 示例:
-  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) -c 100
-  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) -bj -v4 --cernet
-  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) --route --debug
-  bash <(curl -sL https://raw.githubusercontent.com/ningyvu/TcpQuality/main/runTcpQuality.sh) --speedtest
+  bash <(curl -sL https://raw.githubusercontent.com/LORdDuk/TcpQuality/main/runTcpQuality.sh) -c 100
+  bash <(curl -sL https://raw.githubusercontent.com/LORdDuk/TcpQuality/main/runTcpQuality.sh) -bj -v4 --cernet
+  bash <(curl -sL https://raw.githubusercontent.com/LORdDuk/TcpQuality/main/runTcpQuality.sh) --route --debug
+  bash <(curl -sL https://raw.githubusercontent.com/LORdDuk/TcpQuality/main/runTcpQuality.sh) --speedtest
 
 依赖:
   - nping: 随 nmap 安装
@@ -850,7 +876,7 @@ parse_args() {
         [ "$REPORT_UPLOAD_FORCED_OFF" -eq 1 ] || UPLOAD_REPORT=1
         shift
         ;;
-      --no-rank-upload)
+      --no-rank-upload|--no-upload)
         UPLOAD_REPORT=0
         REPORT_UPLOAD_FORCED_OFF=1
         shift
@@ -1803,6 +1829,22 @@ ipv4_available() {
   [ "$IPV4_WORK" -eq 1 ]
 }
 
+curl_with_v4_fallback() {
+  local out rc=0
+  if out=$(curl -4 "$@"); then
+    printf '%s' "$out"
+    return 0
+  fi
+  if out=$(curl "$@"); then
+    printf '%s' "$out"
+    return 0
+  else
+    rc=$?
+  fi
+  printf '%s' "$out"
+  return "$rc"
+}
+
 report_api_base() {
   printf '%s' "${REPORT_API%/generate}"
 }
@@ -1841,7 +1883,7 @@ upload_route_trace_bundle() {
 
   response_file=$(mktemp)
   endpoint="$(report_api_base)/route-traces/${report_id}.${section}.tar.gz"
-  if http_code=$(curl -4 -sS --connect-timeout 10 --max-time 30 --retry 2 \
+  if http_code=$(curl_with_v4_fallback -sS --connect-timeout 10 --max-time 30 --retry 2 \
     -o "$response_file" -w '%{http_code}' \
     -H 'Content-Type: application/gzip' \
     --data-binary "@$bundle" "$endpoint" 2>/dev/null); then
@@ -1883,7 +1925,7 @@ upload_speedtest_debug_bundle() {
 
   response_file=$(mktemp)
   endpoint="$(report_api_base)/speedtest-debug/${report_id}.tar.gz"
-  if http_code=$(curl -4 -sS --connect-timeout 10 --max-time 30 --retry 2 \
+  if http_code=$(curl_with_v4_fallback -sS --connect-timeout 10 --max-time 30 --retry 2 \
     -o "$response_file" -w '%{http_code}' \
     -H 'Content-Type: application/gzip' \
     --data-binary "@$bundle" "$endpoint" 2>/dev/null); then
@@ -1948,7 +1990,7 @@ upload_probe_debug_bundle() {
 
   response_file=$(mktemp)
   endpoint="$(report_api_base)/probe-debug/${report_id}.tar.gz"
-  if http_code=$(curl -4 -sS --connect-timeout 10 --max-time 30 --retry 2 \
+  if http_code=$(curl_with_v4_fallback -sS --connect-timeout 10 --max-time 30 --retry 2 \
     -o "$response_file" -w '%{http_code}' \
     -H 'Content-Type: application/gzip' \
     --data-binary "@$bundle" "$endpoint" 2>/dev/null); then
@@ -1958,6 +2000,27 @@ upload_probe_debug_bundle() {
     printf '%s\n' "curl_failed" > "$RESULT_DIR/probe_debug_upload_http_code.txt"
   fi
   rm -f "$bundle" "$list_file" "$response_file"
+}
+
+json_extract_value() {
+  local file="$1" jq_filter="$2" sed_regex="$3" val=""
+  [ -r "$file" ] || return 0
+  if command -v jq >/dev/null 2>&1; then
+    val=$(jq -r "($jq_filter) | if . == null then empty else tostring end" "$file" 2>/dev/null | head -1 || true)
+    if [ -n "$val" ]; then
+      printf '%s' "$val"
+      return 0
+    fi
+  fi
+  sed -nE "$sed_regex" "$file" 2>/dev/null | head -1 || true
+}
+
+json_extract_string() {
+  json_extract_value "$1" "$2" "$3"
+}
+
+json_extract_scalar() {
+  json_extract_value "$1" "$2" "$3"
 }
 
 report_upload_error_text() {
@@ -1973,8 +2036,10 @@ show_report_upload_failure() {
     reason=$(report_upload_error_text < "$curl_err")
   else
     echo -e "  ${YELLOW}[!] SVG 报告上传失败（HTTP $http_code），本地 CSV 已保留${NC}"
-    reason=$(sed -nE 's/.*"(error|message)"[[:space:]]*:[[:space:]]*"([^"]+)".*/\2/p' "$response_file" |
-      head -1 | report_upload_error_text)
+    reason=$(json_extract_string "$response_file" \
+      'if (.error // "") != "" then .error elif (.message // "") != "" then .message else empty end' \
+      's/.*"(error|message)"[[:space:]]*:[[:space:]]*"([^"]+)".*/\2/p')
+    reason=$(printf '%s' "$reason" | report_upload_error_text)
     if [ -z "$reason" ] && [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
       reason="接口响应未包含有效报告链接"
     fi
@@ -2017,7 +2082,7 @@ upload_report() {
     cp "$csv" "$RESULT_DIR/report_upload.csv" 2>/dev/null || true
   fi
   rank_finished_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-  if http_code=$(curl -4 -sS --connect-timeout 10 --max-time 30 --retry 2 \
+  if http_code=$(curl_with_v4_fallback -sS --connect-timeout 10 --max-time 30 --retry 2 \
     -o "$response_file" -w '%{http_code}' \
     -H 'Content-Type: text/csv; charset=utf-8' \
     -H "X-Report-Time: $report_time" \
@@ -2045,12 +2110,12 @@ upload_report() {
   fi
 
   if [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
-    report_id=$(sed -nE 's/.*"id":"([^"]+)".*/\1/p' "$response_file" | head -1)
-    report_url=$(sed -nE 's/.*"url":"([^"]+)".*/\1/p' "$response_file" | head -1)
-    today_uses=$(sed -nE 's/.*"todayUses":([0-9]+).*/\1/p' "$response_file" | head -1)
-    total_uses=$(sed -nE 's/.*"totalUses":([0-9]+).*/\1/p' "$response_file" | head -1)
-    rank_updated=$(sed -nE 's/.*"rankUpdated":(true|false).*/\1/p' "$response_file" | head -1)
-    rank_reject_reason=$(sed -nE 's/.*"rankRejectReason":"([^"]*)".*/\1/p' "$response_file" | head -1)
+    report_id=$(json_extract_string "$response_file" '.id' 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
+    report_url=$(json_extract_string "$response_file" '.url' 's/.*"url"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
+    today_uses=$(json_extract_scalar "$response_file" '.todayUses' 's/.*"todayUses"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p')
+    total_uses=$(json_extract_scalar "$response_file" '.totalUses' 's/.*"totalUses"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p')
+    rank_updated=$(json_extract_scalar "$response_file" '.rankUpdated' 's/.*"rankUpdated"[[:space:]]*:[[:space:]]*(true|false).*/\1/p')
+    rank_reject_reason=$(json_extract_string "$response_file" '.rankRejectReason' 's/.*"rankRejectReason"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p')
   fi
   if [ -n "$report_id" ]; then
     upload_route_trace_bundles "$report_id"
@@ -2060,7 +2125,14 @@ upload_report() {
   if [ -n "$report_url" ]; then
     echo -e "  ${NC}报告链接：${UNDERLINE}${report_url}${NC}"
     if [ -n "$today_uses" ] && [ -n "$total_uses" ]; then
-      echo -e "  ${DIM}今日TCP脚本使用次数：${today_uses}；总使用次数：${total_uses}。感谢使用ibsgss网络质量检测脚本！${NC}"
+      case "$REPORT_API" in
+        *ibsgss*)
+          echo -e "  ${DIM}今日TCP脚本使用次数：${today_uses}；总使用次数：${total_uses}。感谢使用ibsgss网络质量检测脚本！${NC}"
+          ;;
+        *)
+          echo -e "  ${DIM}今日TCP脚本使用次数：${today_uses}；总使用次数：${total_uses}。感谢使用 TcpQuality（上游 ibsgss）！${NC}"
+          ;;
+      esac
     fi
     if [ "$DEBUG_MODE" -eq 1 ] && [ "$rank_updated" = "false" ] && [ -n "$rank_reject_reason" ]; then
       echo -e "  ${YELLOW}[!] 排名未更新：${rank_reject_reason}${NC}"
@@ -2204,9 +2276,9 @@ append_server_asn_meta() {
   local ip_file="$1" map_file="$2" response_file
   [ -s "$ip_file" ] || return 0
   response_file=$(mktemp)
-  if curl -4 -fsSL --connect-timeout 5 --max-time 20 \
+  if curl_with_v4_fallback -fsSL --connect-timeout 5 --max-time 20 \
       -X POST -H 'content-type: text/plain; charset=utf-8' \
-      --data-binary "@$ip_file" "$ROUTE_ASN_API" > "$response_file" 2>/dev/null; then
+      --data-binary "@$ip_file" -o "$response_file" "$ROUTE_ASN_API" 2>/dev/null; then
     awk -F'\t' '
       NR == 1 { next }
       {
@@ -4584,7 +4656,7 @@ request_rank_session() {
   command -v curl &>/dev/null || return 1
 
   response_file=$(mktemp)
-  if ! curl -4 -fsS --connect-timeout 5 --max-time 15 \
+  if ! curl_with_v4_fallback -fsS --connect-timeout 5 --max-time 15 \
     -H "X-TcpQuality-Public-IPv4: ${IPV4_PUBLIC:-}" \
     -H "X-TcpQuality-Public-IPv6: ${IPV6_PUBLIC:-}" \
     -o "$response_file" "$RANK_SESSION_API" >/dev/null 2>&1; then
@@ -4598,11 +4670,11 @@ request_rank_session() {
     cp "$response_file" "$RESULT_DIR/rank_session_response.json" 2>/dev/null || true
   fi
 
-  session_id=$(sed -nE 's/.*"sessionId":"([^"]+)".*/\1/p' "$response_file" | head -1)
-  token=$(sed -nE 's/.*"token":"([^"]+)".*/\1/p' "$response_file" | head -1)
-  started_at=$(sed -nE 's/.*"startedAt":"([^"]+)".*/\1/p' "$response_file" | head -1)
-  expires_at=$(sed -nE 's/.*"expiresAt":"([^"]+)".*/\1/p' "$response_file" | head -1)
-  session_ip4=$(sed -nE 's/.*"sessionIp4":"([^"]+)".*/\1/p' "$response_file" | head -1)
+  session_id=$(json_extract_string "$response_file" '.sessionId' 's/.*"sessionId"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
+  token=$(json_extract_string "$response_file" '.token' 's/.*"token"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
+  started_at=$(json_extract_string "$response_file" '.startedAt' 's/.*"startedAt"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
+  expires_at=$(json_extract_string "$response_file" '.expiresAt' 's/.*"expiresAt"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
+  session_ip4=$(json_extract_string "$response_file" '.sessionIp4' 's/.*"sessionIp4"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
   rm -f "$response_file"
   [ -n "$session_id" ] && [ -n "$token" ] || return 1
   RANK_SESSION_ID="$session_id"
@@ -6471,10 +6543,16 @@ speedtest_latency_color() {
 }
 
 speedtest_write_domestic_progress() {
-  local done="$1" total="$2" city="$3" carrier="${4:-}"
-  [ -n "${TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS:-}" ] || return 0
-  printf '%s|%s|%s|%s\n' "$done" "$total" "$city" "$carrier" > "${TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS}.tmp" &&
-    mv -f "${TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS}.tmp" "$TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS"
+  local done="$1" total="$2" city="$3" carrier="${4:-}" progress_file tmp_file
+  progress_file="${TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS:-}"
+  [ -n "$progress_file" ] || return 0
+  mkdir -p -- "$(dirname -- "$progress_file")" 2>/dev/null || return 0
+  tmp_file="${progress_file}.tmp.$$"
+  if printf '%s|%s|%s|%s\n' "$done" "$total" "$city" "$carrier" > "$tmp_file" 2>/dev/null; then
+    mv -f -- "$tmp_file" "$progress_file" 2>/dev/null || rm -f -- "$tmp_file"
+  else
+    rm -f -- "$tmp_file"
+  fi
 }
 
 speedtest_show_progress() {
@@ -7106,8 +7184,16 @@ run_speedtest_mode() {
   check_curl
   detect_ip_stack
   if [ "$SPEEDTEST_DOMESTIC_ONLY" -eq 1 ] && [ -n "${TCPQUALITY_DOMESTIC_SPEEDTEST_CSV:-}" ]; then
-    collect_speedtest_results
-    write_speedtest_csv "$TCPQUALITY_DOMESTIC_SPEEDTEST_CSV"
+    local domestic_csv_tmp
+    collect_speedtest_results || return $?
+    mkdir -p -- "$(dirname -- "$TCPQUALITY_DOMESTIC_SPEEDTEST_CSV")"
+    domestic_csv_tmp="${TCPQUALITY_DOMESTIC_SPEEDTEST_CSV}.tmp.$$"
+    if write_speedtest_csv "$domestic_csv_tmp"; then
+      mv -f -- "$domestic_csv_tmp" "$TCPQUALITY_DOMESTIC_SPEEDTEST_CSV"
+    else
+      rm -f -- "$domestic_csv_tmp"
+      return 1
+    fi
     return
   fi
   if ! speedtest_ipv6_selected; then
@@ -7516,6 +7602,8 @@ main() {
   rm -f "$sorted_v4" "$sorted_v6" "$sorted_large_v4" "$sorted_cernet" "$sorted_cernet2" "$route_labels_v4" "$route_labels_v6" "$route_labels_large_v4" "$edu_route_labels_v4" "$edu_route_labels_v6" "$udp_route_labels_v4" "$udp_route_labels_v6"
 }
 
-parse_args "$@"
-apply_auto_parallel
-main
+if [ "${TCPQUALITY_SOURCE_ONLY:-0}" != "1" ]; then
+  parse_args "$@"
+  apply_auto_parallel
+  main
+fi

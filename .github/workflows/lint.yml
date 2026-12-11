@@ -1,0 +1,37 @@
+name: Lint and Smoke Tests
+
+on:
+  push:
+    branches: [main, "optimize/**"]
+  pull_request:
+
+jobs:
+  lint-and-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install lint and build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends shellcheck jq gcc libc6-dev
+
+      - name: Check bash syntax
+        run: |
+          for f in runTcpQuality.sh runTcpQuality-beta.sh runTcpQuality-rootfs.sh runTcpQuality-core.sh tests/smoke.sh; do
+            bash -n "$f"
+          done
+
+      - name: Run shellcheck
+        run: |
+          shellcheck -S warning runTcpQuality.sh runTcpQuality-beta.sh runTcpQuality-rootfs.sh tests/smoke.sh
+          shellcheck -S error runTcpQuality-core.sh
+
+      - name: Compile tcpquality-tcpinfo.c with -Werror
+        run: |
+          gcc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-z,now \
+            -o /tmp/libtcpquality-tcpinfo.so tcpquality-tcpinfo.c -ldl -pthread
+
+      - name: Run offline smoke tests
+        run: bash tests/smoke.sh

@@ -1,5 +1,6 @@
 #!/bin/bash
 # ningyvu 于 2026-12-01 修改，以接入 tcpquality.org 报告服务。
+# LORdDuk 于 2026-12-11 基于 ningyvu/TcpQuality 优化。
 # Run runTcpQuality.sh inside a temporary Debian or Alpine rootfs.
 # The guest shares the host network namespace so route and raw-socket results
 # remain representative of the VPS. This wrapper never uses proot.
@@ -14,9 +15,13 @@ DISTRO="debian"
 ROOTFS_DIR=""
 KEEP_ROOTFS=0
 ALLOW_SPEEDTEST=0
+CACHE_ROOTFS="${TCPQUALITY_ROOTFS_CACHE:-0}"
+CACHE_DIR="${TCPQUALITY_ROOTFS_CACHE_DIR:-/var/cache/tcpquality}"
+CLEAN_CACHE=0
 ROOTFS_URL="${TCPQUALITY_ROOTFS_URL:-}"
 ROOTFS_SHA256="${TCPQUALITY_ROOTFS_SHA256:-}"
 DEBIAN_SUITE="${TCPQUALITY_DEBIAN_SUITE:-bookworm}"
+# Keep v1beta.latest by default while upstream's v1.latest still points to an older manifest (v1.00058 < v1.00059).
 ROOTFS_RELEASE_TAG="${TCPQUALITY_ROOTFS_RELEASE_TAG:-v1beta.latest}"
 ROOTFS_SOURCE="${TCPQUALITY_ROOTFS_SOURCE:-}"
 ROOTFS_SOURCE_ORDER="${TCPQUALITY_ROOTFS_SOURCE_ORDER:-github ibsgss}"
@@ -25,7 +30,7 @@ ROOTFS_IBSGSS_BASE="${TCPQUALITY_ROOTFS_IBSGSS_BASE:-https://tcpquality.ibsgss.u
 if [ -z "${TCPQUALITY_RAW_BASE:-}" ]; then
   case "$ROOTFS_RELEASE_TAG" in
     v1beta|v1beta.latest) TCPQUALITY_RAW_BASE="https://raw.githubusercontent.com/ibsgss/TcpQuality/v1beta" ;;
-    *) TCPQUALITY_RAW_BASE="https://raw.githubusercontent.com/ibsgss/TcpQuality/main" ;;
+    *) TCPQUALITY_RAW_BASE="https://raw.githubusercontent.com/LORdDuk/TcpQuality/main" ;;
   esac
 fi
 TCPQUALITY_TCP_INFO_SOURCE="${TCPQUALITY_TCP_INFO_SOURCE:-}"
@@ -53,7 +58,10 @@ usage() {
   环境变量 TCPQUALITY_ROOTFS_SOURCE=github|ibsgss|docker 可强制下载源
   --output DIR            保存 CSV/调试压缩包，默认宿主机 /tmp
   --keep                  保留本次创建的临时 rootfs，便于调试
-  --allow-speedtest       允许北京三段限速测速修改宿主 qdisc/ifb（高风险，默认禁止）
+  --cache-rootfs          缓存已校验的预构建 rootfs 压缩包，加速后续运行
+  --cache-dir DIR         指定 rootfs 缓存目录（默认 /var/cache/tcpquality）
+  --clean-cache           清理本地 rootfs 缓存
+  --allow-speedtest       兼容旧版参数（当前测速已不修改宿主 qdisc/ifb）
   -h, --help              显示帮助
 
 示例:
@@ -69,6 +77,9 @@ EOF
 
 die() { echo "[X] $*" >&2; exit 1; }
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "缺少命令: $1"; }
+canonical_dir() {
+  (CDPATH= cd -- "$1" 2>/dev/null && pwd -P)
+}
 
 print_interactive_intro() {
   cat <<'EOF'
@@ -208,6 +219,12 @@ while [ "$#" -gt 0 ]; do
       OUTPUT_DIR="$2"; shift 2
       ;;
     --keep) KEEP_ROOTFS=1; shift ;;
+    --cache-rootfs) CACHE_ROOTFS=1; shift ;;
+    --cache-dir)
+      [ "$#" -ge 2 ] || die "--cache-dir 缺少参数"
+      CACHE_DIR="$2"; CACHE_ROOTFS=1; shift 2
+      ;;
+    --clean-cache) CLEAN_CACHE=1; shift ;;
     --allow-speedtest) ALLOW_SPEEDTEST=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
@@ -241,6 +258,44 @@ fi
 if [ "${TCPQUALITY_MOUNT_NS:-0}" -eq 1 ]; then
   mount --make-rprivate / >/dev/null 2>&1 ||
     mount -o rprivate / >/dev/null 2>&1 || true
+fi
+
+case "$CACHE_ROOTFS" in
+  1|true|TRUE|yes|YES) CACHE_ROOTFS=1 ;;
+  *) CACHE_ROOTFS=0 ;;
+esac
+
+assert_cache_dir_safe() {
+  local dir="$1" resolved=""
+  [ -n "$dir" ] || die "缓存目录不能为空"
+  if [ -e "$dir" ]; then
+    [ -d "$dir" ] && [ ! -L "$dir" ] || die "缓存目录不能是符号链接或非目录: $dir"
+    resolved=$(canonical_dir "$dir") || die "无法解析缓存目录: $dir"
+  else
+    resolved="$dir"
+  fi
+  case "$resolved" in
+    /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/proc|/root|/run|/sbin|/sys|/tmp|/usr|/var|/var/cache|"$SCRIPT_DIR")
+      die "拒绝使用危险的缓存目录: $resolved"
+      ;;
+  esac
+}
+
+clean_rootfs_cache() {
+  assert_cache_dir_safe "$CACHE_DIR"
+  if [ -d "$CACHE_DIR" ]; then
+    rm -rf -- "$CACHE_DIR"
+    echo "[√] 已清理 rootfs 缓存: $CACHE_DIR"
+  else
+    echo "[i] rootfs 缓存目录不存在，无需清理: $CACHE_DIR"
+  fi
+}
+
+if [ "$CLEAN_CACHE" -eq 1 ]; then
+  clean_rootfs_cache
+  if [ "$#" -eq 0 ]; then
+    exit 0
+  fi
 fi
 
 if has_debug_arg "$@"; then
@@ -607,7 +662,7 @@ parse_rootfs_manifest() {
 download_prebuilt_debian_from() {
   local source="$1" base asset_base manifest manifest_url manifest_version archive tar_options metadata
   local preferred_file preferred_checksum preferred_size fallback_file fallback_checksum fallback_size
-  local file checksum expected_size actual_size cache_buster
+  local file checksum expected_size actual_size cache_buster archive_from_cache=0 cached_archive="" tmp_archive=""
   base=$(rootfs_source_base "$source") || return 1
   manifest="$TEMP_ROOT_PARENT/rootfs-manifest-${source}.json"
   echo "[i] 尝试 ${source} 预构建 rootfs: ${ROOTFS_RELEASE_TAG}"
@@ -666,28 +721,70 @@ download_prebuilt_debian_from() {
       ;;
     *) return 1 ;;
   esac
-  echo "[i] 下载 rootfs: $asset_base/$file"
-  curl -fL --retry 3 --connect-timeout 15 --max-time 600 \
-    "$asset_base/$file" -o "$archive" || return 1
-  actual_size=$(wc -c < "$archive" | tr -d ' ')
-  if [ "$actual_size" != "$expected_size" ]; then
-    echo "[!] ${source} rootfs 大小校验失败: expected=$expected_size actual=$actual_size" >&2
-    rm -f -- "$archive"
-    return 1
+  if [ "$CACHE_ROOTFS" -eq 1 ]; then
+    assert_cache_dir_safe "$CACHE_DIR"
+    cached_archive="$CACHE_DIR/${manifest_version}-${file}"
+    if [ -f "$cached_archive" ] && [ ! -L "$cached_archive" ]; then
+      actual_size=$(wc -c < "$cached_archive" | tr -d ' ')
+      if [ "$actual_size" = "$expected_size" ] && verify_sha256 "$checksum" "$cached_archive"; then
+        echo "[√] 命中本地 rootfs 缓存: $cached_archive"
+        archive="$cached_archive"
+        archive_from_cache=1
+      else
+        echo "[!] 本地 rootfs 缓存校验失败，删除后重新下载: $cached_archive" >&2
+        rm -f -- "$cached_archive"
+      fi
+    fi
   fi
-  if ! verify_sha256 "$checksum" "$archive"; then
-    echo "[!] ${source} rootfs SHA256 校验失败" >&2
-    rm -f -- "$archive"
-    return 1
+  if [ "$archive_from_cache" -eq 0 ]; then
+    echo "[i] 下载 rootfs: $asset_base/$file"
+    if [ "$CACHE_ROOTFS" -eq 1 ]; then
+      mkdir -p -- "$CACHE_DIR"
+      tmp_archive="${cached_archive}.tmp.$$"
+      curl -fL --retry 3 --connect-timeout 15 --max-time 600 \
+        "$asset_base/$file" -o "$tmp_archive" || {
+        rm -f -- "$tmp_archive"
+        return 1
+      }
+      actual_size=$(wc -c < "$tmp_archive" | tr -d ' ')
+      if [ "$actual_size" != "$expected_size" ]; then
+        echo "[!] ${source} rootfs 大小校验失败: expected=$expected_size actual=$actual_size" >&2
+        rm -f -- "$tmp_archive"
+        return 1
+      fi
+      if ! verify_sha256 "$checksum" "$tmp_archive"; then
+        echo "[!] ${source} rootfs SHA256 校验失败" >&2
+        rm -f -- "$tmp_archive"
+        return 1
+      fi
+      mv -f -- "$tmp_archive" "$cached_archive"
+      archive="$cached_archive"
+      archive_from_cache=1
+    else
+      curl -fL --retry 3 --connect-timeout 15 --max-time 600 \
+        "$asset_base/$file" -o "$archive" || return 1
+      actual_size=$(wc -c < "$archive" | tr -d ' ')
+      if [ "$actual_size" != "$expected_size" ]; then
+        echo "[!] ${source} rootfs 大小校验失败: expected=$expected_size actual=$actual_size" >&2
+        rm -f -- "$archive"
+        return 1
+      fi
+      if ! verify_sha256 "$checksum" "$archive"; then
+        echo "[!] ${source} rootfs SHA256 校验失败" >&2
+        rm -f -- "$archive"
+        return 1
+      fi
+    fi
   fi
   rm -rf -- "$ROOTFS_DIR"
   mkdir -p "$ROOTFS_DIR"
   if ! tar "$tar_options" "$archive" -C "$ROOTFS_DIR"; then
     rm -rf -- "$ROOTFS_DIR"
     mkdir -p "$ROOTFS_DIR"
+    [ "$archive_from_cache" -eq 1 ] || rm -f -- "$archive"
     return 1
   fi
-  rm -f -- "$archive"
+  [ "$archive_from_cache" -eq 1 ] || rm -f -- "$archive"
   [ -r "$ROOTFS_DIR/etc/os-release" ] || return 1
   echo "[√] 已使用 ${source} 预构建 rootfs"
 }
@@ -841,10 +938,6 @@ build_debian() {
     return
   fi
   die "创建 Debian rootfs 需要 debootstrap、Docker，或通过 --url 指定 rootfs tar 包"
-}
-
-canonical_dir() {
-  (CDPATH= cd -- "$1" 2>/dev/null && pwd -P)
 }
 
 available_kb() {
@@ -1100,7 +1193,7 @@ ensure_guest_tcp_info_support() {
      apt-get update -qq
      apt-get install -y -qq --no-install-recommends gcc libc6-dev binutils
      mkdir -p /usr/local/lib /usr/local/libexec
-     gcc -O2 -fPIC -shared -Wl,-z,now \
+     gcc -O2 -Wall -Wextra -fPIC -shared -Wl,-z,now \
        -o /usr/local/lib/libtcpquality-tcpinfo.so /tmp/tcpquality-tcpinfo.c \
        -ldl -pthread
      strip --strip-unneeded /usr/local/lib/libtcpquality-tcpinfo.so
@@ -1209,6 +1302,7 @@ fi
 for env_name in \
   GET_NODES_URL TCPQUALITY_REPORT_API TCPQUALITY_ROUTE_ASN_API TCPQUALITY_RANK_SESSION_API \
   TCPQUALITY_RAW_BASE TCPQUALITY_ASSET_BASE \
+  TCPQUALITY_DOMESTIC_SPEEDTEST TCPQUALITY_DOMESTIC_SPEEDTEST_CSV TCPQUALITY_DOMESTIC_SPEEDTEST_PROGRESS \
   TCPQUALITY_TCP_INFO TCPQUALITY_TCP_INFO_PRELOAD TCPQUALITY_RETRANS_TRACE \
   TCPQUALITY_RETRANS_TRACE_SCRIPT TCPQUALITY_RETRANS_TRACE_FALLBACK_SCRIPT \
   TCPQUALITY_BPFTRACE_BTF \
